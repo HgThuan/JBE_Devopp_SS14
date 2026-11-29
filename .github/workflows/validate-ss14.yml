@@ -1,0 +1,64 @@
+name: Validate Grafana + Prometheus Stack & Dashboards
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate JSON dashboards and YAML configs
+        run: |
+          python3 -c '
+          import json
+          for p in ["ex_02/vps-health-dashboard.json", "ex_04/dynamic-node-dashboard.json"]:
+              with open(p) as f:
+                  json.load(f)
+              print("JSON VALID:", p)
+          '
+          docker run --rm --entrypoint promtool \
+            -v "${{ github.workspace }}/ex_01/prometheus.yml:/etc/prometheus/prometheus.yml:ro" \
+            prom/prometheus:latest check config /etc/prometheus/prometheus.yml
+          docker compose -f ex_01/docker-compose.yml config > /dev/null
+          echo "YAML & Prometheus config OK"
+
+      - name: Spin up Prometheus + Grafana (ex_01) and test Data Source + Dashboard import
+        run: |
+          docker compose -f ex_01/docker-compose.yml up -d
+
+          echo "Waiting for Grafana /api/health..."
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:3000/api/health | grep -q '"database": "ok"'; then
+              echo "Grafana is UP!"
+              break
+            fi
+            sleep 2
+          done
+
+          echo "Verifying provisioned Prometheus Data Source (http://prometheus:9090)..."
+          DS_JSON=$(curl -sf -u admin:admin http://localhost:3000/api/datasources)
+          echo "$DS_JSON"
+          echo "$DS_JSON" | grep -q "http://prometheus:9090"
+
+          echo "Testing Grafana Data Source health proxy to Prometheus..."
+          DS_UID=$(echo "$DS_JSON" | python3 -c "import sys, json; print(json.load(sys.stdin)[0]['uid'])")
+          curl -sf -u admin:admin "http://localhost:3000/api/datasources/uid/$DS_UID/health"
+          echo ""
+
+          echo "Testing import of ex_02 and ex_04 Dashboard JSONs via Grafana API..."
+          for d in ex_02/vps-health-dashboard.json ex_04/dynamic-node-dashboard.json; do
+            python3 -c "import json; print(json.dumps({'dashboard': json.load(open('$d')), 'overwrite': True}))" \
+              | curl -sf -u admin:admin -H "Content-Type: application/json" -X POST http://localhost:3000/api/dashboards/db -d @-
+            echo ""
+          done
+
+      - name: Cleanup stack
+        if: always()
+        run: docker compose -f ex_01/docker-compose.yml down -v 2>/dev/null || true

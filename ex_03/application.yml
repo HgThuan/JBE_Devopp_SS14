@@ -1,0 +1,18 @@
+spring:
+  application:
+    # Bắt buộc khai báo tên ứng dụng để gán vào tag 'application' bên dưới
+    name: ecommerce-api
+
+server:
+  port: 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  metrics:
+    tags:
+      # KHẮC PHỤC LỖI "No data" TRÊN DASHBOARD 4701:
+      # Gắn nhãn 'application' vào mọi metric xuất ra ở /actuator/prometheus
+      application: ${spring.application.name}
